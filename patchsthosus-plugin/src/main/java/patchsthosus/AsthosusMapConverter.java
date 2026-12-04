@@ -15,6 +15,7 @@ import arc.util.serialization.JsonWriter;
 import mindustry.Vars;
 import mindustry.content.Blocks;
 import mindustry.content.Planets;
+import mindustry.core.World;
 import mindustry.ctype.ContentType;
 import mindustry.ctype.MappableContent;
 import mindustry.game.EventType;
@@ -42,6 +43,7 @@ import mindustry.world.Block;
 import mindustry.world.Tile;
 import mindustry.world.WorldContext;
 import mindustry.world.blocks.logic.LogicBlock.LogicBuild;
+import mindustry.world.blocks.logic.MemoryBlock;
 import mindustry.world.blocks.logic.MessageBlock.MessageBuild;
 
 import java.io.DataInput;
@@ -602,6 +604,9 @@ public final class AsthosusMapConverter {
             // 4. Read map tiles & buildings (FilterContext.end() executes converted genfilters LogicFilter here!)
             ver.readRegion("map", stream, counter, in -> ver.readMap(in, readState));
 
+            // 4b. Do not place converted MemoryBlock walls that the game renders fully dark
+            int stoneFallbackWalls = applyStoneFallbackToDarkWalls();
+
             // 5. Read world & team entities
             ver.readRegion("entities", stream, counter, in -> ver.readEntities(in, readState));
 
@@ -628,11 +633,11 @@ public final class AsthosusMapConverter {
 
             long dt = System.currentTimeMillis() - t0;
             Log.info(
-                "[Patchsthosus] Converted & loaded '@' (@, saveVer=@, @x@, planet=@, processorsUpdated=@) in @ms.",
+                "[Patchsthosus] Converted & loaded '@' (@, saveVer=@, @x@, planet=@, processorsUpdated=@, darkWalls->stone=@) in @ms.",
                 Strings.stripColors(map.name()), map.file.name(), version,
                 Vars.world.width(), Vars.world.height(),
                 detectedPlanetHolder[0].isEmpty() ? "vanilla" : detectedPlanetHolder[0],
-                rewrittenProcessors, dt
+                rewrittenProcessors, stoneFallbackWalls, dt
             );
         } catch (MapException me) {
             throw me;
@@ -643,6 +648,73 @@ public final class AsthosusMapConverter {
             Vars.content.setTemporaryMapper(null);
             Vars.world.setGenerating(false);
         }
+    }
+
+    /**
+     * Drops the converted {@code MemoryBlock} walls that the game would render fully dark and
+     * lets those tiles fall back to stone.
+     *
+     * <p>Vanilla {@code StaticWall}s are darkened on purpose: they are environment blocks, so
+     * {@link mindustry.world.Block#isDarkened} is true for every solid, non-synthetic wall and the
+     * game paints the surrounding area as shadow. The DataPatch pipeline however has to convert
+     * those environment walls into privileged {@link MemoryBlock} <i>buildings</i> to keep their
+     * sprites out of Mindustry's single-page {@code data-patch-reserved-env} atlas. A
+     * {@code MemoryBlock} is synthetic (it is destructible), so it is only darkened when
+     * {@code forceDark} is set - and then the game draws the whole building as a solid black blob
+     * instead of a wall, which is what these "fallback memory build walls" look like in a
+     * converted map.
+     *
+     * <p>Such walls are therefore not placed at all: the tile falls back to vanilla
+     * {@link Blocks#stone}, exactly like Mindustry's own map loader does for missing floors
+     * ({@code if(content.block(floorid) == Blocks.air) floorid = Blocks.stone.id;}), so the map
+     * shows plain stone terrain instead of black blobs.
+     *
+     * @return the number of tiles that were switched to the stone fallback
+     */
+    public static int applyStoneFallbackToDarkWalls(){
+        World world = Vars.world;
+        if(world == null || world.tiles == null){
+            return 0;
+        }
+
+        int replaced = 0;
+        for(int x = 0; x < world.width(); x++){
+            for(int y = 0; y < world.height(); y++){
+                Tile tile = world.rawTile(x, y);
+                if(tile == null){
+                    continue;
+                }
+
+                Block block = tile.block();
+                if(block == null || block == Blocks.air){
+                    continue;
+                }
+                // Only the Layer 1 env fallbacks: a privileged MemoryBlock with no memory slots.
+                // Real memory cells (e.g. the vanilla `world-cell` or the Asthosus `memory-chip`)
+                // keep a capacity and must never be touched.
+                if(!(block instanceof MemoryBlock memory) || memory.memoryCapacity != 0){
+                    continue;
+                }
+                if(!block.name.startsWith(DP_PREFIX)){
+                    continue;
+                }
+                // Keep the wall when the game does not darken it - those are drawn correctly.
+                if(!block.isDarkened(tile)){
+                    continue;
+                }
+
+                tile.setBlock(Blocks.stone);
+                tile.data = 0; // stale darkness byte of the removed wall
+                replaced++;
+            }
+        }
+
+        if(replaced > 0){
+            // The darkness map was computed while the dark walls were still in place.
+            world.addDarkness(world.tiles);
+        }
+
+        return replaced;
     }
 
     /**
