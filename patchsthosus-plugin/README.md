@@ -4,6 +4,12 @@
 
 During loading of converted Asthosus maps, after Mindustry computes static wall darkness, the plugin replaces fully black interior converted `dp-*` MemoryBlock wall fallbacks with vanilla `stone-wall`. It checks the tile and its 3×3 neighbours for full static darkness to avoid replacing visible or partially visible edges. Fog, lighting, and map-border darkness are not used as a reason to replace a wall. Functional walls and ordinary memory blocks are not targeted. The original map file is not changed during hosting; **exporting a converted map does save the stone replacements**. Changing surrounding walls later may expose the stone, since replacement is permanent for the loaded world. Converted solid, tile-filling static-tree fallbacks with the same signature are also eligible.
 
+## Map startup protection and resource visibility
+
+On every server map load, `canGameOver` is kept `false` for 30 seconds of real time; it is then set to `true` and the rules are synchronized to connected clients. A reset or another map load cancels the previous grace period. This intentionally overrides a map's original `canGameOver` value.
+
+For converted Asthosus maps, the plugin derives resource visibility from the loaded DataPatch assets rather than resource name prefixes. Items and liquids defined by the loaded assets, and existing resources referenced in content or patches (including vanilla sand), are retained. Other resources get a temporary `hidden: true` patch sent to clients with the world and removed when the world is unloaded; it is not saved into exported maps. All content assets loaded for the map are treated as belonging to the mod, so mixing unrelated content packs will also retain their resources. If any content or patch cannot be inspected, the plugin skips resource hiding and logs a warning. Resources are not deleted, and `hidden` only affects UI elements that honor that flag: for example, existing items can still appear in core inventory. Other maps are unaffected by the visibility patch.
+
 Build using Java 17:
 
 ```sh
@@ -12,3 +18,11 @@ cd patchsthosus-plugin
 ```
 
 Install `build/libs/patchsthosus-plugin.jar` in the server's `config/mods/`, with the matching DataPatch assets already installed as before. The server log reports the number of replaced walls. No client mod is needed. Test with a copy of a map before production use.
+
+To run the isolated integration smoke test (requires JDK 17+, Python 3 and the matching server release jar):
+
+```sh
+python3 tests/integration.py /path/to/server-release.jar
+```
+
+The test checks resource references, vanilla override patches, unrelated resources (including a `dp-*` resource), rollback, fail-open behavior and the 30-second timer. It does not replace testing a real Asthosus map with a client.

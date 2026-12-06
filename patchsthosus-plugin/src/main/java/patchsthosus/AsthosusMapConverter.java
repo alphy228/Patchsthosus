@@ -534,9 +534,19 @@ public final class AsthosusMapConverter {
             );
         }
 
-        // Reset world/state cleanly and load server DataPatch assets (registers all dp-* content & @dp-* logicVars)
+        // Load first so ContentAsset.content identifies registered items/liquids and recipes
+        // can be matched against the actual resource registry, including vanilla resources.
         Vars.logic.reset();
         Vars.state.data.load(serverAssets);
+        PatchAsset resourcePatch = ResourceVisibility.createPatch(serverAssets);
+        if (resourcePatch != null) {
+            Seq<PatchAsset> patches = Vars.state.data.getPatches().copy();
+            patches.add(resourcePatch);
+            patches.sort();
+            // Reload before reading the world; this applies the patch and includes it in
+            // the network asset list sent to clients. Unloading restores original flags.
+            Vars.state.data.reloadPatches(patches);
+        }
 
         WorldContext filterContext = Vars.world.filterContext(map);
 
@@ -846,14 +856,21 @@ public final class AsthosusMapConverter {
         Vars.state.rules = map.rules();
         applyPlanetRules(Vars.state.rules, map);
 
-        // Strip server-assets/* from orderedAssets before MapIO.writeMap so zero server assets
-        // are written into the map's patches chunk while keeping dp-* content active for writeContentHeader!
-        Vars.state.data.getAllAssets().removeAll(a -> a != null && a.path != null && a.path.startsWith(SERVER_ASSET_PREFIX));
+        // Exclude server-only and generated assets from the exported file, but restore the
+        // live world's asset list afterwards so later connections still receive them.
+        Seq<DataAsset> orderedAssets = Vars.state.data.getAllAssets();
+        Seq<DataAsset> originalAssets = orderedAssets.copy();
+        orderedAssets.removeAll(a -> a != null && a.path != null &&
+            (a.path.startsWith(SERVER_ASSET_PREFIX) || a.path.equals(ResourceVisibility.PATCH_PATH)));
         map.tags.remove("hasExternalAssets");
 
-        outFile.parent().mkdirs();
-        MapIO.writeMap(outFile, map, false);
-        map.tags.remove("hasExternalAssets");
+        try {
+            outFile.parent().mkdirs();
+            MapIO.writeMap(outFile, map, false);
+        } finally {
+            orderedAssets.set(originalAssets);
+            map.tags.remove("hasExternalAssets");
+        }
     }
 
     private static void skipLengthPrefixedRegion(DataInput stream) throws IOException {
