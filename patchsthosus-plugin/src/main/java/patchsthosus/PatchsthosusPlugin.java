@@ -10,13 +10,8 @@ import mindustry.Vars;
 import mindustry.core.World;
 import mindustry.game.EventType.RulesLoadEvent;
 import mindustry.game.EventType.ServerLoadEvent;
-import mindustry.game.EventType.ResetEvent;
-import mindustry.game.EventType.Trigger;
-import mindustry.game.EventType.WorldLoadBeginEvent;
-import mindustry.core.GameState;
 import mindustry.game.Rules;
 import mindustry.game.Team;
-import mindustry.gen.Call;
 import mindustry.gen.Player;
 import mindustry.maps.Map;
 import mindustry.mod.Plugin;
@@ -31,10 +26,7 @@ import mindustry.mod.data.DataAssetType;
  * modifying map files on disk or embedding DataPatch assets into maps.
  */
 public class PatchsthosusPlugin extends Plugin {
-    private static final long GAME_OVER_GRACE_NANOS = 30_000_000_000L;
     private boolean worldHookInstalled = false;
-    private GameState graceState;
-    private long graceStartedAt;
 
     @Override
     public void init() {
@@ -57,37 +49,16 @@ public class PatchsthosusPlugin extends Plugin {
             }
         });
 
-        // A new load/reset invalidates the previous world's grace period, even if the same
-        // map is loaded again. RulesLoadEvent may fire twice for a single server load.
-        Events.on(ResetEvent.class, e -> graceState = null);
-        Events.on(WorldLoadBeginEvent.class, e -> graceState = null);
+        // ServerControl overwrites Vars.state.rules via map.applyRules(mode) right after world.loadMap
+        // and then fires RulesLoadEvent: enforce planet=sun, hideBannedBlocks=true, and non-dp-* bans here too.
         Events.on(RulesLoadEvent.class, e -> {
             Map activeMap = Vars.state != null ? Vars.state.map : null;
-            if (activeMap == null) return;
-            if ("true".equals(activeMap.tags.get(AsthosusMapConverter.TAG_CONVERTED))) {
+            if (activeMap != null && "true".equals(activeMap.tags.get(AsthosusMapConverter.TAG_CONVERTED))) {
                 AsthosusMapConverter.applyPlanetRules(e.rules, activeMap);
             }
-            if (graceState != Vars.state) {
-                graceState = Vars.state;
-                graceStartedAt = System.nanoTime();
-            }
-            e.rules.canGameOver = false;
         });
-        Events.run(Trigger.update, () -> {
-            if (graceState == null) return;
-            if (Vars.state != graceState || Vars.state.isMenu()) {
-                graceState = null;
-                return;
-            }
-            if (System.nanoTime() - graceStartedAt >= GAME_OVER_GRACE_NANOS) {
-                graceState = null;
-                Vars.state.rules.canGameOver = true;
-                Call.setRules(Vars.state.rules);
-            } else {
-                // Keep the protection active even if a world processor changes the rule.
-                Vars.state.rules.canGameOver = false;
-            }
-        });
+
+        XCORE.init();
     }
 
     /**
@@ -236,6 +207,8 @@ public class PatchsthosusPlugin extends Plugin {
                 );
             }
         );
+
+        XCORE.registerServerCommands(handler);
     }
 
     @Override
@@ -255,6 +228,8 @@ public class PatchsthosusPlugin extends Plugin {
                 ));
             }
         );
+
+        XCORE.registerClientCommands(handler);
     }
 
     private static void ensureDpContentLoadedForTesting() {
