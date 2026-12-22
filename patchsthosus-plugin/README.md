@@ -2,7 +2,14 @@
 
 ## Environment blocks
 
-Walls, boulders, spikes and plants are native Mindustry environment blocks, not buildings, so the plugin no longer needs to swap hidden walls for `stone-wall` at load. Update the plugin and the DataPatch assets together. Saves made with the older `MemoryBlock` version still load: Mindustry discards the obsolete building data. Stone walls already baked into older saves or exported maps stay as they are; re-export from the original map to get rid of them.
+Walls, boulders, spikes and plants are native Mindustry environment blocks, not buildings, so the plugin no longer swaps hidden walls for `stone-wall` at load. Update the plugin and the DataPatch assets together. Saves made with the older `MemoryBlock` version still load: Mindustry discards the obsolete building data. Stone walls already baked into older saves or exported maps stay as they are; re-export from the original map to get rid of them.
+
+### MemoryBlock fallback (disabled)
+
+The old behaviour is still available but off by default:
+
+- Converter: `--building-conversion` turns decorative environment blocks into `MemoryBlock` buildings again.
+- Plugin: start the server with `java -Dpatchsthosus.darkWallFallbacks=true -jar server-release.jar` to replace fully black converted walls with `stone-wall` at load. It only affects packs built with `--building-conversion`, and exporting a map saves the replacements.
 
 ## Gameover protection (`xcorekastil`) and resource visibility
 

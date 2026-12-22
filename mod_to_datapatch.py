@@ -28,7 +28,8 @@ Key Capabilities:
        `Seaweed` and `WobbleProp` keep their original type. They already render
        on `CacheLayer.normal` (`BlockRenderer`), which accepts any atlas page, so
        moving their sprites to `patchAtlas` (4096x4096) costs 0 env pixels.
-       No environment block is ever turned into a building.
+       The old fallback that turned decorative env blocks into unhittable
+       `MemoryBlock` buildings is disabled; `--building-conversion` enables it.
      - Layer 2 (Functional/Destructible Evacuation): Moves sprites stored under
        `sprites/blocks/environment/` that belong to `CacheLayer.normal`
        functional/destructible blocks (`PowerTurret`, `StorageBlock`, `Duct`,
@@ -684,6 +685,97 @@ VANILLA_MUSICS: Set[str] = {
 FLOOR_OVERLAY_TYPES: Set[str] = {
     "Floor", "ShallowLiquid", "EmptyFloor", "SteamVent", "OverlayFloor", "OreBlock",
 }
+# Used only by the opt-in MemoryBlock fallback (`--building-conversion`)
+CONVERTIBLE_ENV_BLOCK_TYPES: Set[str] = {
+    "StaticWall", "StaticTree", "Prop", "TallBlock", "TreeBlock",
+    "SeaBush", "Seaweed", "WobbleProp",
+}
+
+# Constructor defaults of convertible environment classes that differ from MemoryBlock
+ENV_CLASS_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "StaticWall": {
+        "solid": True,
+        "variants": 2,
+        "placeableLiquid": True,
+        "allowRectanglePlacement": True,
+        "instantBuild": True,
+        "ignoreBuildDarkness": True,
+        "fillsTile": True,
+        "obstructsLight": True,
+        "forceDark": True,
+    },
+    "StaticTree": {
+        "solid": True,
+        "variants": 0,
+        "placeableLiquid": True,
+        "allowRectanglePlacement": True,
+        "instantBuild": True,
+        "ignoreBuildDarkness": True,
+        "fillsTile": True,
+        "obstructsLight": True,
+        "forceDark": True,
+    },
+    "TallBlock": {
+        "solid": True,
+        "variants": 0,
+        "clipSize": 90,
+        "fillsTile": False,
+        "obstructsLight": True,
+        "forceDark": False,
+    },
+    "TreeBlock": {
+        "solid": True,
+        "variants": 0,
+        "clipSize": 90,
+        "fillsTile": False,
+        "obstructsLight": True,
+        "forceDark": False,
+    },
+    "Prop": {
+        "solid": False,
+        "variants": 0,
+        "fillsTile": False,
+        "obstructsLight": True,
+        "forceDark": False,
+    },
+    "SeaBush": {
+        "solid": False,
+        "variants": 0,
+        "fillsTile": False,
+        "obstructsLight": False,
+        "forceDark": False,
+    },
+    "Seaweed": {
+        "solid": False,
+        "variants": 0,
+        "fillsTile": False,
+        "obstructsLight": False,
+        "forceDark": False,
+    },
+    "WobbleProp": {
+        "solid": False,
+        "variants": 0,
+        "fillsTile": False,
+        "obstructsLight": True,
+        "forceDark": False,
+    },
+}
+
+# Fields existing ONLY on environment subclasses (must be stripped when changing `type` to `MemoryBlock`)
+ENV_SUBCLASS_ONLY_FIELDS: Set[str] = {
+    # Prop / TallBlock / TreeBlock
+    "layer", "shadowOffset", "shadowLayer", "rotationRand", "shadowAlpha", "shadow",
+    # StaticWall
+    "large", "autotile", "autotileMidVariants",
+    # SeaBush
+    "botRegion", "centerRegion", "lobesMin", "lobesMax", "botAngle", "origin",
+    "sclMin", "sclMax", "magMin", "magMax", "timeRange", "spread",
+    # WobbleProp
+    "wscl", "wmag", "wtscl", "wmag2",
+    # Occasional author typos in env blocks (e.g., `attribute` instead of `attributes` on TreeBlock)
+    "attribute",
+}
+
 STATIC_WALL_TYPES: Set[str] = {"StaticWall", "StaticTree"}
 
 AUDIO_FIELD_NAMES: Set[str] = {
@@ -721,6 +813,7 @@ class ContentRecord:
     rel_subpath: str    # subpath inside `content/<folder_name>/`
     data: Dict[str, Any]
     orig_type: str      # original `type` (or inferred default)
+    converted_to_building: bool = False
     cache_layer_bypassed: bool = False
 
 
@@ -739,9 +832,11 @@ class ConversionStats:
     synthesized_treads: int = 0
     synthesized_floor_edges: List[str] = field(default_factory=list)
     vanilla_blendgroup_floors: List[Tuple[str, str]] = field(default_factory=list)
+    converted_env_buildings: List[Tuple[str, str]] = field(default_factory=list)
     native_static_walls: List[str] = field(default_factory=list)
     static_walls_bypassed: List[str] = field(default_factory=list)
     evacuated_functional_sprites: int = 0
+    evacuated_building_sprites: int = 0
     evacuated_orphan_ui_sprites: int = 0
     deduped_rgba_env_sprites: int = 0
     deduped_rgba_env_blocks: List[Tuple[str, int, int]] = field(default_factory=list)
@@ -759,6 +854,7 @@ class ConversionStats:
     final_env_padded_area: int = 0
     final_env_pages: int = 0
     env_limit: int = DEFAULT_ENV_LIMIT
+    building_privilege: str = "privileged"
 
 
 # ============================================================================
@@ -771,7 +867,9 @@ class ModToDataPatchConverter:
         mod_dir: Path,
         out_zip: Path,
         env_limit: int = DEFAULT_ENV_LIMIT,
-        hard_bypass_mode: str = "auto",  # "auto" | "scale-first"
+        hard_bypass_mode: str = "auto",  # "auto" | "scale-first" | "buildings-only"
+        convert_buildings: bool = False,  # MemoryBlock fallback, disabled by default
+        building_privilege: str = "privileged",  # "privileged" | "unprivileged"
         atlas_preview_path: Optional[Path] = None,
         ignore_planets: Optional[List[str]] = None,
     ):
@@ -779,6 +877,8 @@ class ModToDataPatchConverter:
         self.out_zip = out_zip.resolve()
         self.env_limit = env_limit
         self.hard_bypass_mode = hard_bypass_mode
+        self.convert_buildings = convert_buildings
+        self.building_privilege = building_privilege
         self.atlas_preview_path = atlas_preview_path.resolve() if atlas_preview_path else None
         if ignore_planets is None:
             self.ignore_planets: Set[str] = {"trecara"}
@@ -787,7 +887,7 @@ class ModToDataPatchConverter:
                 p.strip().lower() for p in ignore_planets if p.strip() and p.strip().lower() != "none"
             }
 
-        self.stats = ConversionStats(env_limit=env_limit)
+        self.stats = ConversionStats(env_limit=env_limit, building_privilege=building_privilege)
         self.mod_name = self._detect_mod_name()
         self.stats.mod_name = self.mod_name
 
@@ -1350,15 +1450,136 @@ class ModToDataPatchConverter:
     # Step 3: 7-Layer 700x700 Environment Atlas Bypass Pipeline
     # ------------------------------------------------------------------
 
+    def _count_existing_variant_sprites(self, stem: str) -> int:
+        v = 0
+        while f"{stem}{v + 1}" in self.sprites_by_stem:
+            v += 1
+        return v
+
+    def _is_functional_or_destructible_env_block(self, rec: ContentRecord) -> Tuple[bool, str]:
+        """
+        Determines whether an environment block is functional or destructible:
+          - Explicit `destructible: true` or `update: true` -> destructible/functional
+          - Non-empty `itemDrop` (e.g. ore-bearing StaticWall for BeamDrill) -> functional
+          - Non-empty `attributes` dict (e.g. attribute wall for WallCrafter) -> functional
+        """
+        d = rec.data
+        if d.get("destructible") is True:
+            return True, "destructible"
+        if d.get("update") is True:
+            return True, "update"
+        if d.get("itemDrop") not in (None, "", "air"):
+            return True, "itemDrop"
+        attrs = d.get("attributes")
+        if isinstance(attrs, dict) and any(float(v) != 0.0 for v in attrs.values() if isinstance(v, (int, float))):
+            return True, "attributes"
+        return False, ""
+
+    def _convert_env_block_to_privileged_building(self, rec: ContentRecord) -> None:
+        """
+        MemoryBlock fallback (disabled unless `convert_buildings`): Converts a non-functional, non-destructible, non-floor/overlay
+        environment block into an unhittable, unbreakable, non-derelictable
+        privileged `MemoryBlock` building (`memoryCapacity: 0`).
+        """
+        orig_type = rec.orig_type
+        defaults = ENV_CLASS_DEFAULTS.get(orig_type, ENV_CLASS_DEFAULTS["Prop"])
+        d = rec.data
+
+        # Determine effective variant count accurately
+        disk_variants = self._count_existing_variant_sprites(rec.stem)
+        if "variants" in d:
+            decl_v = int(d["variants"])
+        else:
+            decl_v = int(defaults["variants"])
+
+        if decl_v > 0 and disk_variants > 0:
+            eff_variants = min(decl_v, disk_variants)
+        elif decl_v > 0 and disk_variants == 0 and rec.stem in self.sprites_by_stem:
+            eff_variants = 0
+        elif decl_v == 0 and rec.stem not in self.sprites_by_stem and disk_variants > 0:
+            eff_variants = disk_variants
+        else:
+            eff_variants = decl_v
+
+        solid = bool(d.get("solid", defaults["solid"]))
+        fills_tile = bool(d.get("fillsTile", defaults["fillsTile"]))
+        obstructs_light = bool(d.get("obstructsLight", defaults["obstructsLight"]))
+        force_dark = bool(d.get("forceDark", defaults["forceDark"]))
+
+        # Strip subclass-only fields that don't exist on `MemoryBlock` / `Block`
+        for bad_key in list(d.keys()):
+            if bad_key in ENV_SUBCLASS_ONLY_FIELDS:
+                del d[bad_key]
+
+        # Note on `customShadow`: TallBlock/TreeBlock set `customShadow = true`,
+        # which expects `<name>-shadow1..N` or `<name>-shadow`. Keep `customShadow`
+        # ONLY if valid shadow sprites actually exist; otherwise let standard tile
+        # shadows apply cleanly without missing region lookups.
+        if orig_type in ("TallBlock", "TreeBlock") or d.get("customShadow") is True:
+            if eff_variants > 0:
+                has_all_shadows = all(
+                    f"{rec.stem}-shadow{i}" in self.sprites_by_stem
+                    for i in range(1, eff_variants + 1)
+                )
+            else:
+                has_all_shadows = f"{rec.stem}-shadow" in self.sprites_by_stem
+            d["customShadow"] = bool(has_all_shadows)
+
+        # Apply unhittable MemoryBlock configuration (`privileged` by default, or `unprivileged` via CLI)
+        is_priv = self.building_privilege == "privileged"
+        d["type"] = "MemoryBlock"
+        d["privileged"] = is_priv
+        d["memoryCapacity"] = 0
+        d["destructible"] = True
+        d["targetable"] = False
+        d["underBullets"] = True
+        d["breakable"] = False
+        d["unitMoveBreakable"] = False
+        d["alwaysReplace"] = False
+        d["replaceable"] = False
+        d["rebuildable"] = False
+        d["drawTeamOverlay"] = False
+        d["drawDisabled"] = False
+        d["enableDrawStatus"] = False
+        d["canOverdrive"] = False
+        d["outlineIcon"] = False
+        d["drawCached"] = True
+        d["drawDynamic"] = False
+        if not is_priv:
+            d["health"] = 2147483647
+            d["armor"] = 1000000000
+            d["absorbLasers"] = False
+        d["solid"] = solid
+        d["variants"] = eff_variants
+        d["fillsTile"] = fills_tile
+        d["obstructsLight"] = obstructs_light
+        d["forceDark"] = force_dark
+        d.setdefault("buildVisibility", "editorOnly")
+
+        if "clipSize" not in d and "clipSize" in defaults:
+            d["clipSize"] = defaults["clipSize"]
+        for opt_k in ("placeableLiquid", "allowRectanglePlacement", "instantBuild", "ignoreBuildDarkness"):
+            if opt_k in defaults and opt_k not in d:
+                d[opt_k] = defaults[opt_k]
+
+        rec.converted_to_building = True
+        self.stats.converted_env_buildings.append((rec.stem, orig_type))
+
     def _apply_environment_atlas_bypasses(self) -> None:
         block_records: Dict[str, ContentRecord] = {
             r.stem: r for r in self.content_records if r.ctype == "block"
         }
 
+        # ---- MemoryBlock fallback (disabled by default, `--building-conversion`) ----
+        if self.convert_buildings:
+            for rec in block_records.values():
+                if rec.orig_type in CONVERTIBLE_ENV_BLOCK_TYPES and not self._is_functional_or_destructible_env_block(rec)[0]:
+                    self._convert_env_block_to_privileged_building(rec)
+
         # ---- Layer 3: Static walls start outside the env atlas ----
         # `_fit_static_walls_in_env_atlas` moves them in once floors & liquid edges are placed.
         for rec in block_records.values():
-            if rec.orig_type in STATIC_WALL_TYPES:
+            if rec.orig_type in STATIC_WALL_TYPES and not rec.converted_to_building:
                 rec.data["cacheLayer"] = "normal"
                 rec.cache_layer_bypassed = True
 
@@ -1399,7 +1620,13 @@ class ModToDataPatchConverter:
                     owner = block_records[bstem]
                     break
 
-            if owner is not None and owner.cache_layer_bypassed:
+            if owner is not None and owner.converted_to_building:
+                sp.dest_rel_path = f"blocks/env-buildings/{sp.stem}.png"
+                self.stats.evacuated_building_sprites += 1
+            elif self.hard_bypass_mode == "buildings-only":
+                # Strict comparison baseline: only evacuate converted buildings
+                continue
+            elif owner is not None and owner.cache_layer_bypassed:
                 sp.dest_rel_path = f"blocks/env-walls/{sp.stem}.png"
             elif owner is not None and owner.orig_type not in FLOOR_OVERLAY_TYPES:
                 # Layers 1 & 2: props, trees and functional blocks on CacheLayer.normal!
@@ -1409,6 +1636,10 @@ class ModToDataPatchConverter:
                 # Layer 4b: Orphaned / typo / -preview / -ui / -full sprite!
                 sp.dest_rel_path = f"blocks/env-orphans/{sp.stem}.png"
                 self.stats.evacuated_orphan_ui_sprites += 1
+
+        if self.hard_bypass_mode == "buildings-only":
+            self._finalize_env_pack_order(interleave_barriers=False)
+            return
 
         # ---- Layer 5a: Lossless RGBA-Identical Variant Deduplication ----
         # Mods often duplicate `<floor>1..5.png` as `<floor>7..11.png` or `<vent>1.png` as `<vent>2.png`.
@@ -1509,9 +1740,13 @@ class ModToDataPatchConverter:
         Layer 3: Moves each `StaticWall` / `StaticTree` onto `CacheLayer.walls` (the native
         static mesh) as long as its sprites still fit the env atlas. A wall that does not
         fit keeps `cacheLayer: normal` and its sprites on `patchAtlas`; it is never a building.
+        With the MemoryBlock fallback enabled, the remaining walls all stay on `patchAtlas`.
         """
         for rec in sorted(block_records.values(), key=lambda r: r.stem):
-            if rec.orig_type not in STATIC_WALL_TYPES:
+            if rec.orig_type not in STATIC_WALL_TYPES or rec.converted_to_building:
+                continue
+            if self.convert_buildings:
+                self.stats.static_walls_bypassed.append(rec.stem)
                 continue
             sprites = [self.sprites_by_stem[st] for st in self._expected_env_sprite_stems(rec) if st in self.sprites_by_stem]
             old_paths = [sp.dest_rel_path for sp in sprites]
@@ -2665,7 +2900,7 @@ class ModToDataPatchConverter:
             return open_sp(sp) if sp is not None else None
 
         for rec in self.content_records:
-            if rec.ctype != "block":
+            if rec.ctype != "block" or rec.converted_to_building:
                 continue
             bname = rec.stem
             btype = rec.orig_type
@@ -3034,7 +3269,7 @@ def format_report(stats: ConversionStats, out_zip: Path) -> str:
         f"----------------------------------------------------------------------",
         f" Breakdown of Applied Bypasses:",
         f"   [Layer 1+2] Native Prop/Tree & Functional Block Sprites Evacuated   : {stats.evacuated_functional_sprites} sprites -> patchAtlas",
-        f"   [Layer 3] Native StaticWalls in Env Atlas                           : {len(stats.native_static_walls)} walls ({len(stats.static_walls_bypassed)} did not fit -> `cacheLayer: normal`)",
+        f"   [Layer 3] Native StaticWalls in Env Atlas                           : {len(stats.native_static_walls)} walls ({len(stats.static_walls_bypassed)} outside -> `cacheLayer: normal`)",
         f"   [Layer 4] Orphan / UI / Preview Env Sprites Evacuated + Edge Shield : {stats.evacuated_orphan_ui_sprites} sprites -> patchAtlas",
         f"   [Layer 5] Exact RGBA-Duplicate Env Variants Deduplicated (Lossless) : {stats.deduped_rgba_env_sprites} sprites ({len(stats.deduped_rgba_env_blocks)} blocks)",
         f"   [Layer 6] Symmetric Center-Cropped + MT Thread-Pool Barrier Buckets : {stats.center_cropped_sprites} cropped ({stats.center_crop_bytes_px_saved:,d} px^2 saved), {stats.mt_size_buckets} MT buckets",
@@ -3045,6 +3280,11 @@ def format_report(stats: ConversionStats, out_zip: Path) -> str:
     if stats.deduped_rgba_env_blocks:
         d_str = ", ".join(f"{n} ({a}->{b})" for n, a, b in stats.deduped_rgba_env_blocks)
         lines.append(f" Deduplicated RGBA Env  : {d_str}")
+    if stats.converted_env_buildings:
+        lines.append(
+            f" MemoryBlock Fallback   : {len(stats.converted_env_buildings)} blocks -> {stats.building_privilege} buildings "
+            f"({stats.evacuated_building_sprites} sprites -> patchAtlas)"
+        )
     if stats.static_walls_bypassed:
         lines.append(f" Walls Outside Atlas    : {', '.join(stats.static_walls_bypassed)}")
     if stats.trimmed_vent_variants:
@@ -3073,12 +3313,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument(
         "--mode",
-        choices=["auto", "scale-first"],
+        choices=["auto", "scale-first", "buildings-only"],
         default="auto",
         help=(
             "Strategy for fitting the env atlas: "
             "'auto' = lossless evacuations + RGBA dedup + center crop + progressive variant trim + scale fallback; "
-            "'scale-first' = keep 100%% of unique variants using 2x TextureRegion.scale client patches first."
+            "'scale-first' = keep 100%% of unique variants using 2x TextureRegion.scale client patches first; "
+            "'buildings-only' = apply ONLY the MemoryBlock fallback, for comparison (implies --building-conversion)."
+        ),
+    )
+    ap.add_argument(
+        "--building-conversion",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="MemoryBlock fallback: turn decorative env blocks into unhittable MemoryBlock buildings. Off by default.",
+    )
+    ap.add_argument(
+        "--building-privilege",
+        choices=["privileged", "unprivileged"],
+        default="privileged",
+        help=(
+            "Privilege mode for converted MemoryBlock env buildings: "
+            "'privileged' (default: `privileged: true`, 100%% bullet pass-through & zero damage via MemoryBuild) or "
+            "'unprivileged' (`privileged: false` with max health/armor + `underBullets: true`)."
         ),
     )
     ap.add_argument(
@@ -3119,6 +3376,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             out_zip=out_zip,
             env_limit=args.env_limit,
             hard_bypass_mode=args.mode,
+            convert_buildings=args.building_conversion or args.mode == "buildings-only",
+            building_privilege=args.building_privilege,
             atlas_preview_path=args.atlas_preview,
             ignore_planets=ignore_planets,
         )
