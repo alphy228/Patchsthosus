@@ -108,15 +108,15 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
 
-      - name: Generate DataPatch asset zip (fitting 500x500 env atlas)
+      - name: Generate DataPatch asset zip (fitting 700x700 env atlas)
         run: |
           set -euo pipefail
           python3 mod_to_datapatch.py \
             /tmp/asthosus-src \
             dist/asthosus-datapatch.zip \
-            --env-limit 500 \
+            --env-limit 700 \
             --mode auto \
-            --atlas-preview dist/asthosus-env-atlas-500x500.png \
+            --atlas-preview dist/asthosus-env-atlas-700x700.png \
             | tee dist/conversion-report.txt
 
           grep -q "FITS 1 PAGE!" dist/conversion-report.txt
@@ -149,7 +149,7 @@ jobs:
           path: |
             dist/asthosus-datapatch.zip
             dist/patchsthosus-plugin.jar
-            dist/asthosus-env-atlas-500x500.png
+            dist/asthosus-env-atlas-700x700.png
             dist/test_all_dp_console.js
             dist/test_all_dp_world_processor.mlog
             dist/conversion-report.txt
@@ -164,13 +164,16 @@ jobs:
             Automated Patchsthosus build for **`Catana791/Asthosus` `${{ steps.asthosus.outputs.asthosus_tag }}`**.
 
             ### Included Release Assets
-            - **`asthosus-datapatch.zip`** — DataPatch asset pack engineered to fit Mindustry's `500x500` `data-patch-reserved-env` atlas in **1 page** with synthesized multi-layer block icons, `RegionPart` outlines, and tank tread frames. **Extract its contents directly into your dedicated server's `config/assets/` folder.**
+            - **`asthosus-datapatch.zip`** — DataPatch asset pack engineered to fit Mindustry's `700x700` `data-patch-reserved-env` atlas in **1 page** with synthesized multi-layer block icons, `RegionPart` outlines, and tank tread frames. **Extract its contents directly into your dedicated server's `config/assets/` folder.**
             - **`patchsthosus-plugin.jar`** — Dedicated server plugin (`config/mods/patchsthosus-plugin.jar`) that automatically converts raw Asthosus `.msav` maps in `config/maps/` on the fly (including world processors, Generation tab world logic, and MapObjectives, disabling all non-Asthosus blocks with `hideBannedBlocks: true`, and never embedding server assets into maps).
             - **`test_all_dp_console.js`** & **`test_all_dp_world_processor.mlog`** — Test scripts to place all `dp-*` blocks and spawn all `dp-*` units on an empty test map.
 
             ### Server Installation
             ```bash
             mkdir -p config/assets config/mods config/maps
+            # UPDATING? Delete the previously extracted pack first: sprite paths change between builds and
+            # leftover files overflow the env atlas. If config/assets has nothing else of yours in it:
+            # rm -rf config/assets/{sprites,content,patches,bundles,sounds,music}
             unzip -o asthosus-datapatch.zip -d config/assets/
             cp patchsthosus-plugin.jar config/mods/
             # Place raw Asthosus .msav maps in config/maps/ and start server-release.jar!
@@ -178,6 +181,6 @@ jobs:
           files: |
             dist/asthosus-datapatch.zip
             dist/patchsthosus-plugin.jar
-            dist/asthosus-env-atlas-500x500.png
+            dist/asthosus-env-atlas-700x700.png
             dist/test_all_dp_console.js
             dist/test_all_dp_world_processor.mlog

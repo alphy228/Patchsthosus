@@ -15,7 +15,6 @@ import mindustry.game.Team;
 import mindustry.gen.Player;
 import mindustry.maps.Map;
 import mindustry.mod.Plugin;
-import mindustry.world.Tiles;
 import mindustry.mod.data.DataAsset;
 import mindustry.mod.data.DataAssetType;
 
@@ -69,15 +68,6 @@ public class PatchsthosusPlugin extends Plugin {
     private void installWorldMapHook() {
         if (worldHookInstalled) return;
         Vars.world = new World() {
-            @Override
-            public void addDarkness(Tiles tiles) {
-                super.addDarkness(tiles);
-                Map map = Vars.state == null ? null : Vars.state.map;
-                if (map != null && "true".equals(map.tags.get(AsthosusMapConverter.TAG_CONVERTED))) {
-                    DarkWallFallbacks.replace(tiles);
-                }
-            }
-
             @Override
             public void loadMap(Map map, Rules checkRules) {
                 if (AsthosusMapConverter.isAsthosusMap(map)) {

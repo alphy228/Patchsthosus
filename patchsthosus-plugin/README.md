@@ -1,8 +1,8 @@
 # Patchsthosus server plugin
 
-## Hidden wall building optimization
+## Environment blocks
 
-During loading of converted Asthosus maps, after Mindustry computes static wall darkness, the plugin replaces fully black interior converted `dp-*` MemoryBlock wall fallbacks with vanilla `stone-wall`. It checks the tile and its 3×3 neighbours for full static darkness to avoid replacing visible or partially visible edges. Fog, lighting, and map-border darkness are not used as a reason to replace a wall. Functional walls and ordinary memory blocks are not targeted. The original map file is not changed during hosting; **exporting a converted map does save the stone replacements**. Changing surrounding walls later may expose the stone, since replacement is permanent for the loaded world. Converted solid, tile-filling static-tree fallbacks with the same signature are also eligible.
+Walls, boulders, spikes and plants are native Mindustry environment blocks, not buildings, so the plugin no longer needs to swap hidden walls for `stone-wall` at load. Update the plugin and the DataPatch assets together. Saves made with the older `MemoryBlock` version still load: Mindustry discards the obsolete building data. Stone walls already baked into older saves or exported maps stay as they are; re-export from the original map to get rid of them.
 
 ## Gameover protection (`xcorekastil`) and resource visibility
 
@@ -20,7 +20,7 @@ cd patchsthosus-plugin
 ./gradlew jar
 ```
 
-Install `build/libs/patchsthosus-plugin.jar` in the server's `config/mods/`, with the matching DataPatch assets already installed as before. The server log reports the number of replaced walls. No client mod is needed. Test with a copy of a map before production use.
+Install `build/libs/patchsthosus-plugin.jar` in the server's `config/mods/`, with the matching DataPatch assets already installed as before. No client mod is needed. Test with a copy of a map before production use.
 
 To run the isolated integration smoke test (requires JDK 17+, Python 3 and the matching server release jar):
 
